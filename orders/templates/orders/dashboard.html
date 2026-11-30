@@ -1,0 +1,78 @@
+{% load static %}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="csrf-token" content="{{ csrf_token }}">
+<title>Purchase Orders</title>
+<link rel="stylesheet" href="{% static 'orders/css/dashboard.css' %}">
+</head>
+<body>
+<header>
+  <div class="logo">PO</div>
+  <div><h1>Purchase Orders</h1><small>Procurement &amp; goods receipt</small></div>
+  <div class="sp"></div><span class="pill" id="src">Demo data · SAP not connected</span>
+  <button class="btn sm hide" id="sync">↻ Sync now</button>
+</header>
+<main>
+
+<div id="area" class="card scanpanel hide">
+  <div class="scan"><span class="dot"></span><input id="scan" class="mono" autocomplete="off" aria-label="Scan instrument" placeholder="Scan the instrument QR code — the matching PO item is found automatically">
+    <span class="step" id="step">Ready</span>
+    <button class="btn sm" id="stop">Stop</button></div>
+  <div class="manual hide" id="manual">
+    <label>Serial number<input id="msn" class="mono" autocomplete="off" placeholder="e.g. 3H0045MUKIU"></label>
+    <label>Model number<input id="mmn" class="mono" autocomplete="off" placeholder="e.g. PT-3100"></label>
+    <button class="btn p" id="mgo">Assign</button>
+  </div>
+  <div class="res hide" id="res"></div><div class="choices hide" id="choices"></div>
+</div>
+
+<section id="list">
+  <div class="kpis" id="kpis"></div>
+  <div class="card">
+    <div class="bar">
+      <input type="search" id="q" placeholder="Search PO number, supplier, item code…">
+      <select id="fs"><option value="">All scan statuses</option><option value="Open">Not scanned</option><option value="Partial">Partially received</option><option value="Complete">Complete</option></select>
+      <select id="fx"><option value="">All SAP statuses</option><option>Open</option><option>Closed</option><option>Cancelled</option></select>
+      <select id="fv"><option value="">All suppliers</option></select>
+      <button class="btn" id="reset">Reset</button>
+      <button class="btn p" id="startg">⌖ Scan instruments</button>
+      <details class="cols"><summary class="btn">Columns</summary><div class="menu" id="lmenu"></div></details>
+    </div>
+    <div class="tw click"><table>
+      <thead><tr id="lhead"></tr></thead>
+      <tbody id="rows"></tbody></table></div>
+    <div class="empty hide" id="none">No purchase orders match your filters.</div>
+    <div class="pager hide" id="pager">
+      <span class="mute" id="pinfo"></span><span class="sp"></span>
+      <label class="mute">Rows <select id="ps"><option>25</option><option>50</option><option>100</option><option>200</option></select></label>
+      <button class="btn sm" id="pfirst" title="First page">« First</button><button class="btn sm" id="pprev">‹ Prev</button><span class="mute" id="ppage"></span><button class="btn sm" id="pnext">Next ›</button><button class="btn sm" id="plast" title="Last page">Last »</button>
+    </div>
+  </div>
+</section>
+
+<section id="detail" class="hide">
+  <div class="crumb"><a id="back">Purchase orders</a> / <b class="mono" id="cid"></b></div>
+  <div class="card">
+    <div class="meta" id="meta"></div>
+    <details class="more" id="more"><summary>All SAP header fields</summary><div class="meta" id="moregrid"></div></details>
+    
+    <div class="bar">
+      <input type="search" id="iq" placeholder="Search item code or description…">
+      <select id="is"><option value="">All items</option><option>Pending</option><option>Assigned</option></select>
+      <details class="cols"><summary class="btn">Columns</summary><div class="menu" id="imenu"></div></details>
+      <button class="btn p" id="start">⌖ Scan instruments</button>
+    </div>
+    <div class="tw"><table>
+      <thead><tr id="ihead"></tr></thead>
+      <tbody id="irows"></tbody></table></div>
+    <div class="empty hide" id="inone">No items match.</div>
+  </div>
+</section>
+</main>
+
+<div class="toast" id="t"></div>
+<script src="{% static 'orders/js/dashboard.js' %}"></script>
+</body>
+</html>
