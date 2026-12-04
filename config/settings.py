@@ -72,3 +72,8 @@ SAP_OVERLAP_DAYS = int(os.environ.get("SAP_OVERLAP_DAYS", "2"))                 
 SAP_REFDATA_TTL = int(os.environ.get("SAP_REFDATA_TTL", "21600"))                # UoM / warehouse / label cache (s)
 SAP_ITEM_SELECT = os.environ.get("SAP_ITEM_SELECT", "")                          # optional $select for Items
 SAP_LOCK_STALE_SECONDS = int(os.environ.get("SAP_LOCK_STALE_SECONDS", "600"))
+
+# Scanned product-page URLs (QR codes). The server opens the page to read serial + model number.
+SCAN_URL_ALLOWED_HOSTS = os.environ.get("SCAN_URL_ALLOWED_HOSTS", "")      # e.g. "productpass.wika.com" (blank = any public site)
+SCAN_URL_TIMEOUT = int(os.environ.get("SCAN_URL_TIMEOUT", "10"))
+SCAN_URL_ALLOW_PRIVATE = os.environ.get("SCAN_URL_ALLOW_PRIVATE", "0") == "1"   # keep 0: blocks internal addresses (SAP etc.)

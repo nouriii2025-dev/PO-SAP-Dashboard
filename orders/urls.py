@@ -10,4 +10,5 @@ urlpatterns = [
     path("api/pos/<str:po_number>/scan/", views.po_scan, name="po-scan"),
     path("api/items/<int:item_id>/serial/", views.item_serial, name="item-serial"),
     path("api/scan/", views.scan_any, name="scan-any"),
+    path("api/scan/url/", views.scan_url, name="scan-url"),
 ]

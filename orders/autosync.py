@@ -11,7 +11,7 @@ log = logging.getLogger(__name__)
 _start_lock = threading.Lock()
 _started = False
 _SKIP_COMMANDS = {"migrate", "makemigrations", "collectstatic", "shell", "test", "check", "createsuperuser",
-                  "sync_sap", "seed_demo", "reset_simulated", "sap_fields", "showmigrations", "dbshell"}
+                  "sync_sap", "seed_demo", "reset_simulated", "sap_fields", "showmigrations", "dbshell", "scan_probe"}
 
 
 def _state():

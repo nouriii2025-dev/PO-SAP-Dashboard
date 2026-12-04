@@ -28,6 +28,12 @@ const api = {
     body: JSON.stringify({serial, model, po_number: po_number || ""})});
   return {ok: r.ok, status: r.status, ...(await r.json())};
   },
+  async scanUrl(url, po_number, scoped) {
+    const r = await fetch("/api/scan/url/", {
+      method: "POST", headers: {"Content-Type": "application/json", "X-CSRFToken": CSRF},
+      body: JSON.stringify({url, po_number: po_number || "", scoped: !!scoped})});
+    return {ok: r.ok, status: r.status, ...(await r.json())};
+  },
   async scan(id, serial, model) {
     const r = await fetch(`/api/pos/${encodeURIComponent(id)}/scan/`, {
       method: "POST", headers: {"Content-Type": "application/json", "X-CSRFToken": CSRF},
@@ -244,8 +250,8 @@ function step() { $("#step").textContent = pend.sn && !pend.mn ? "Scan model" : 
 function startScan() {
   scanning = true; pend = {}; step(); $("#choices").classList.add("hide");
   $("#area").classList.remove("hide"); $("#start").classList.add("hide"); $("#startg").classList.add("hide");
-  say(cur ? `Scanning is on. Scan each instrument’s QR code — it is assigned to the matching item in ${esc(cur.po_number)}.`
-          : `Scanning is on. Scan each instrument’s QR code — the matching item is found across your open purchase orders.`, "info");
+  say(cur ? `Scanning is on — just scan each instrument’s QR code. The serial number is read from the page and assigned to the matching item in ${esc(cur.po_number)}; no need to click anything.`
+          : `Scanning is on — just scan each instrument’s QR code. The matching item is found across your open purchase orders; no need to click anything.`, "info");
   $("#scan").focus();
 }
 function stopScan() {
@@ -255,28 +261,41 @@ function stopScan() {
 }
 
 /* serial + model -> server -> item marked scanned. Returns true when an item was assigned. */
-async function submit(sn, mn, poNumber) {
+async function submit(sn, mn, poNumber, url) {
   $("#choices").classList.add("hide");
   let res;
-  try { res = cur ? await api.scan(cur.po_number, sn, mn) : await api.scanAny(sn, mn, poNumber); }
+  try { res = url ? await api.scanUrl(url, cur ? cur.po_number : poNumber, !!cur)
+                  : cur ? await api.scan(cur.po_number, sn, mn) : await api.scanAny(sn, mn, poNumber); }
   catch (e) { say("Couldn’t reach the server. Try again.", "err"); return false; }
   if (res.status === 300 && res.choices) {            // same model pending on several POs: one tap to choose
+    if (res.extracted) { sn = res.extracted.serial; mn = res.extracted.model; }   // page already read: retry without re-fetching it
     say(esc(res.error), "info");
     $("#choices").innerHTML = res.choices.map(c => `<button class="btn" data-po="${esc(c.po_number)}"><b class="mono">${esc(c.po_number)}</b> <span>${esc(c.supplier)}</span> <span class="mute">${esc(c.code)} · ${esc(c.description)} · ${fmt(c.order_date)}</span></button>`).join("");
     $("#choices").classList.remove("hide"); $("#choices")._retry = {sn, mn};
     return false;
   }
-  if (!res.ok) { say(esc(res.error || "Scan failed."), "err", res.other_po); return false; }
+  if (!res.ok) {
+    const x = res.extracted, seen = x && (x.serial || (x.models || []).length) ? ` (read: serial ${x.serial || "—"}, model ${(x.models || []).join(" / ") || "—"})` : "";
+    say(esc(res.error || "Scan failed.") + esc(seen), "err", res.other_po); return false;
+  }
   const it = res.item, where = res.po_number || it.po_number;
   if (cur && cur.po_number === where) { const i = cur.items.findIndex(x => x.id === it.id); if (i >= 0) cur.items[i] = it; flash = it.id; renderDetail(); setTimeout(() => flash = null, 2500); }
-  say(`Serial <b class="mono">${esc(it.serial)}</b> assigned to <b class="mono">${esc(it.code)}</b> (${esc(it.description)}) on <b class="mono">${esc(where)}</b>.`, "ok", cur ? null : where);
+  say(`Serial <b class="mono">${esc(it.serial)}</b> assigned to <b class="mono">${esc(it.code)}</b> (${esc(it.description)}${it.scanned_model ? ", model " + esc(it.scanned_model) : ""}) on <b class="mono">${esc(where)}</b>.`, "ok", cur ? null : where);
   if (!cur) loadList();                                 // refresh progress and KPIs behind the panel
   if (cur && cur.items.every(x => x.serial)) { stopScan(); toast(cur.po_number + " fully scanned ✓"); }
   return true;
 }
 
+const isUrl = v => /^https?:\/\/\S+$/i.test(v);
 async function onScan(raw) {
   raw = raw.trim(); if (!raw || !scanning) return;
+  if (isUrl(raw)) {                                      // product-page QR: server reads serial + model and matches SAP
+    pend = {}; step();
+    let host = ""; try { host = new URL(raw).host; } catch (e) {}
+    say(`Reading ${esc(host || "scanned page")}…`, "info");
+    await submit("", "", "", raw);
+    return;
+  }
   const p = parse(raw);
   if (!p.sn && !p.mn) {                                  // bare value: decide which half of the pair it is
     if (pend.sn) p.mn = raw; else if (pend.mn) p.sn = raw;
@@ -290,7 +309,55 @@ async function onScan(raw) {
   const {sn, mn} = pend; pend = {}; step();
   await submit(sn, mn);
 }
-$("#scan").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); const v = e.target.value; e.target.value = ""; onScan(v); } });
+let chain = Promise.resolve();                           // scans are handled one after another, never dropped
+const enqueue = raw => { chain = chain.then(() => onScan(raw)).catch(e => { console.error(e); say("Something went wrong handling that scan. Please scan it again.", "err"); }); };
+$("#scan").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); const v = e.target.value; e.target.value = ""; enqueue(v); } });
+
+/* Hands-free capture. A USB/Bluetooth scanner is a keyboard that "types" the code very fast and ends with Enter,
+   so while scanning is on we watch the whole page: a burst of fast keystrokes is taken as a scan wherever the
+   focus is (table cell, search box, button, nothing). Normal typing is slower and is left alone, so manual
+   entry in a row still works. The first few characters reach the focused field before we can tell it is a scan,
+   so they are taken back out of that field once the burst is confirmed. */
+const FAST_MS = 60, IDLE_MS = 150, CONFIRM = 3, MIN_LEN = 4;   // CONFIRM = fast gaps (i.e. 4 chars) before it counts as a scanner, not a fast typist
+const wedge = {buf: "", last: 0, fast: 0, leak: null, idle: null, done: 0};
+const now = () => performance.now();
+function wedgeReset() { clearTimeout(wedge.idle); wedge.buf = ""; wedge.fast = 0; wedge.leak = null; }
+function wedgeFlush() {
+  clearTimeout(wedge.idle);
+  const raw = wedge.buf, ok = wedge.fast >= CONFIRM && raw.length >= MIN_LEN;
+  wedgeReset();
+  if (!ok) return false;
+  wedge.done = now(); $("#scan").value = ""; enqueue(raw); return true;
+}
+function wedgeKey(e) {
+  if (!scanning || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.target.closest && e.target.closest("#manual")) return;        // the manual-entry boxes are deliberate typing
+  const t = now(), k = e.key, field = e.target.matches && e.target.matches("input,textarea") ? e.target : null;
+  if (k === "Enter" || k === "Tab") {
+    if (wedge.fast >= CONFIRM && wedge.buf.length >= MIN_LEN && t - wedge.last <= IDLE_MS) { e.preventDefault(); e.stopPropagation(); wedgeFlush(); }
+    else if (k === "Enter" && t - wedge.done < 400) { e.preventDefault(); e.stopPropagation(); }   // scanner's Enter arriving after the idle flush
+    else wedgeReset();
+    return;
+  }
+  if (k.length !== 1) return;                                         // Shift, arrows, F-keys ... are not part of the code
+  if (wedge.buf && t - wedge.last <= FAST_MS) {                       // continuing a burst
+    wedge.fast++;
+    if (wedge.fast === CONFIRM && wedge.leak) {                       // burst confirmed: it IS a scanner - undo the chars that leaked into the field
+      const L = wedge.leak; wedge.leak = null;
+      if (L.el.isConnected && L.el.value !== L.value) { L.el.value = L.value; L.el.dispatchEvent(new Event("input", {bubbles: true})); }
+    }
+  } else {                                                            // start of something new (maybe a scan, maybe typing)
+    wedgeReset();
+    wedge.leak = field && field.id !== "scan" ? {el: field, value: field.value} : null;
+    wedge.buf = "";
+  }
+  wedge.buf += k; wedge.last = t;
+  if (wedge.fast >= CONFIRM) { e.preventDefault(); e.stopPropagation(); }   // swallow every key of a confirmed burst
+  clearTimeout(wedge.idle);
+  wedge.idle = setTimeout(() => { if (wedge.fast >= CONFIRM) wedgeFlush(); else wedgeReset(); }, IDLE_MS);   // scanners with no Enter suffix
+}
+document.addEventListener("keydown", wedgeKey, true);
+document.addEventListener("keyup", e => { if (scanning && wedge.fast >= CONFIRM && e.key === " ") e.preventDefault(); }, true);
 
 
 $("#choices").addEventListener("click", e => { const b = e.target.closest("[data-po]"), r = $("#choices")._retry; if (b && r) submit(r.sn, r.mn, b.dataset.po); });

@@ -11,7 +11,7 @@ from . import sap
 from .models import POItem, PurchaseOrder
 from . import fields, sap
 from .models import *
-from . import autosync
+from . import autosync, extract
 from django.conf import settings
 from django.core.paginator import Paginator
 SORTS = {c["attr"] for c in fields.HEADER if c["sortable"]}
@@ -189,13 +189,8 @@ def _assign(item, serial, key):
     return JsonResponse({"item": item_dict(item), "po_number": item.po.po_number})
 
 
-@require_POST
-def po_scan(request, po_number):
-    """Scan inside one PO: assign the serial to the pending item of THIS PO matching the model."""
-    po = get_object_or_404(PurchaseOrder, po_number=po_number)
-    serial, key, _, err = _read_scan(request)
-    if err:
-        return err
+def _scan_in_po(po, serial, key):
+    """Assign the serial to the pending item of THIS PO matching the model."""
     with transaction.atomic():
         if POItem.objects.filter(serial_number__iexact=serial).exists():
             return JsonResponse({"error": f"Serial {serial} is already assigned to another item."}, status=409)
@@ -215,13 +210,19 @@ def po_scan(request, po_number):
 
 
 @require_POST
-def scan_any(request):
+def po_scan(request, po_number):
+    """Scan inside one PO: assign the serial to the pending item of THIS PO matching the model."""
+    po = get_object_or_404(PurchaseOrder, po_number=po_number)
+    serial, key, _, err = _read_scan(request)
+    if err:
+        return err
+    return _scan_in_po(po, serial, key)
+
+
+def _scan_anywhere(serial, key, po_number=""):
     """Dashboard-wide scan: find the PO item from the model number alone and mark it scanned.
     Closed / Cancelled POs are skipped. If the model is pending on several POs the caller gets
     the list (HTTP 300 + "choices") and re-sends with po_number set."""
-    serial, key, po_number, err = _read_scan(request)
-    if err:
-        return err
     with transaction.atomic():
         allq = POItem.objects.select_for_update().select_related("po")
         ids = _matching_ids(key, allq)
@@ -251,6 +252,60 @@ def scan_any(request):
                                               "description": r.description, "order_date": r.po.order_date.isoformat()} for r in rows]},
                                 status=300)
         return _assign(live.filter(po_id=pos[0]).first(), serial, key)
+
+
+@require_POST
+def scan_any(request):
+    serial, key, po_number, err = _read_scan(request)
+    if err:
+        return err
+    return _scan_anywhere(serial, key, po_number)
+
+
+def _with_extracted(resp, extracted):
+    """Add what was read from the scanned page to a JSON response so the UI can show / reuse it."""
+    data = json.loads(resp.content)
+    data["extracted"] = extracted
+    return JsonResponse(data, status=resp.status_code)
+
+
+@require_POST
+def scan_url(request):
+    """Scan of a product-page URL (QR code). The server opens the page, reads the serial number and model
+    number, matches the model to a pending SAP item and assigns the serial - no row or field is selected.
+    Body: {"url": ..., "po_number": ..., "scoped": true|false}. scoped = the scan happens inside that PO."""
+    try:
+        data = json.loads(request.body or "{}")
+    except ValueError:
+        return JsonResponse({"error": "Invalid JSON."}, status=400)
+    url, po_number, scoped = str(data.get("url", "")).strip(), str(data.get("po_number", "")).strip(), bool(data.get("scoped"))
+    if not url:
+        return JsonResponse({"error": "No web address was scanned."}, status=400)
+    po = get_object_or_404(PurchaseOrder, po_number=po_number) if scoped else None
+    pool = (po.items.all() if po else POItem.objects.exclude(po__doc_status__in=("Closed", "Cancelled"))
+            ).filter(serial_number__isnull=True)
+    wanted = {}
+    for m, c, e in pool.values_list("expected_model", "item_code", "ean"):
+        for v in (m, c, e):
+            if v and _norm(v):
+                wanted.setdefault(_norm(v), v)
+    try:
+        info = extract.extract(url, wanted)
+    except extract.ExtractError as e:
+        return JsonResponse({"error": str(e)}, status=422)
+    serial, models = info["serial"], info["models"]
+    shown = {"serial": serial or "", "model": "", "models": models[:6], "url": info["url"]}
+    if not serial:
+        return JsonResponse({"error": "No serial number was found on the scanned page.", "extracted": shown}, status=422)
+    if not models:
+        return JsonResponse({"error": f"Serial {serial} was read, but no model number was found on the page.",
+                             "extracted": shown}, status=422)
+    model = next((m for m in models if _matching_ids(m, pool)), None)
+    if model is None:                          # nothing pending matches - run the first so the usual error explains why
+        model = models[0]
+    shown["model"] = model
+    resp = _scan_in_po(po, serial, model) if po else _scan_anywhere(serial, model, po_number)
+    return _with_extracted(resp, shown)
 
 
 @require_POST
